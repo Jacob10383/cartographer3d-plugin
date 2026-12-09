@@ -34,6 +34,10 @@ class CartographerConstants:
     _inverse_adc_max: float = 0.0
     _adc_smooth_count: int = 1
 
+    clock_frequency: float = 1.0
+    touch_version: int = 1
+    touch_conv_ticks: int | None = None
+
     minimum_adc_count: int = 0
     minimum_count: int = 0
 
@@ -47,12 +51,16 @@ class CartographerConstants:
     def initialize(self):
         constants = self._platform.get_constants()
         clock_frequency = float(constants["CLOCK_FREQ"])
+        self.clock_frequency = clock_frequency
         if "CARTOGRAPHER_SENSOR_FREQ_DIVISOR" in constants:
             self._sensor_frequency = clock_frequency / int(constants["CARTOGRAPHER_SENSOR_FREQ_DIVISOR"])
         else:
             self._sensor_frequency = self._fallback_sensor_frequency(clock_frequency)
         self._inverse_adc_max = 1.0 / int(constants["ADC_MAX"])
         self._adc_smooth_count = int(constants["CARTOGRAPHER_ADC_SMOOTH_COUNT"])
+        self.touch_version = int(constants.get("CARTOGRAPHER_TOUCH_VERSION", 1))
+        conv_ticks = constants.get("CARTOGRAPHER_TOUCH_CONV_TICKS")
+        self.touch_conv_ticks = int(conv_ticks) if conv_ticks is not None else None
         logger.debug("Received constants: %s", constants)
 
         base_read_command = self._platform.lookup_query_command(
@@ -104,4 +112,6 @@ class CartographerConstants:
             "adc_smooth_count": self._adc_smooth_count,
             "minimum_adc_count": self.minimum_adc_count,
             "minimum_count": self.minimum_count,
+            "touch_version": self.touch_version,
+            "touch_conv_ticks": self.touch_conv_ticks,
         }

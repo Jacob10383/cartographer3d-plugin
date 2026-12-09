@@ -208,3 +208,32 @@ def test_validates_multiple_models(config: MockConfiguration):
     assert "bad" not in config.scan.models
     assert "good_touch" in config.touch.models
     assert "bad_touch" not in config.touch.models
+
+
+def test_touch_v2_minimum_software_version_removes_pre_v2_models(config: MockConfiguration) -> None:
+    config.touch.models["old_plugin_model"] = TouchModelConfiguration(
+        name="old_plugin_model",
+        threshold=500,
+        speed=2.0,
+        z_offset=-0.05,
+        samples=3,
+        sample_range=0.010,
+        version_info=ModelVersionInfo(mcu_version="v6.5.0", software_version="1.11.0"),
+    )
+    config.touch.models["v2_plugin_model"] = TouchModelConfiguration(
+        name="v2_plugin_model",
+        threshold=500,
+        speed=2.0,
+        z_offset=-0.05,
+        samples=3,
+        sample_range=0.010,
+        version_info=ModelVersionInfo(mcu_version="v6.5.0", software_version="1.12.0"),
+    )
+
+    model_validator.validate_and_remove_incompatible_models(
+        config,
+        "v6.5.0",
+        minimum_touch_version=model_validator.MINIMUM_TOUCH_V2_MODEL_VERSION,
+    )
+    assert "old_plugin_model" not in config.touch.models
+    assert "v2_plugin_model" in config.touch.models

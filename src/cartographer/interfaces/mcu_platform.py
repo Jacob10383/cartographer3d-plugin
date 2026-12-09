@@ -117,6 +117,10 @@ class McuPlatform(Protocol):
         """
         ...
 
+    def is_fileoutput(self) -> bool:
+        """Return True when Klipper is running in batch/fileoutput debug mode."""
+        ...
+
     # ------------------------------------------------------------------
     # Version info
     # ------------------------------------------------------------------

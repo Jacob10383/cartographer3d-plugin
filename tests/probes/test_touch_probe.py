@@ -258,3 +258,16 @@ def test_impossible_budget_fails_before_z_probing_move(
 
     move_spy.assert_not_called()
     toolhead.z_probing_move.assert_not_called()
+
+
+def test_decel_ramp_trigger_rejected_above_raw_floor(
+    mocker: MockerFixture, toolhead: Toolhead, probe: Probe, params: MacroParams
+) -> None:
+    """Trigger inside planned decel ramp (speed=3 -> 45um + 20um margin) is rejected."""
+    toolhead.get_axis_limits = mocker.Mock(return_value=(-5.0, 100.0))
+    # 15 um above z_min: outside old 1 um floor check, inside 65 um decel guard
+    toolhead.z_probing_move = mocker.Mock(return_value=-4.985)
+    toolhead.get_position = mocker.Mock(return_value=Position(0, 0, 2))
+
+    with pytest.raises(RuntimeError, match="movement floor"):
+        _ = probe.touch.perform_probe(gcmd=params)

@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, final
 from cartographer.coil.temperature_compensation import (
     CoilTemperatureCompensationModel,
 )
-from cartographer.config.model_validator import validate_and_remove_incompatible_models
+from cartographer.config.model_validator import (
+    MINIMUM_TOUCH_MODEL_VERSION,
+    MINIMUM_TOUCH_V2_MODEL_VERSION,
+    validate_and_remove_incompatible_models,
+)
 from cartographer.macros.axis_twist_compensation import (
     AxisTwistCompensationAdapter,
     AxisTwistCompensationMacro,
@@ -93,7 +97,14 @@ class PrinterCartographer:
     def validate_and_load_models(self) -> None:
         mcu_version = self.mcu.get_mcu_version()
         if mcu_version is not None:
-            validate_and_remove_incompatible_models(self.config, mcu_version)
+            min_touch_version = (
+                MINIMUM_TOUCH_V2_MODEL_VERSION if self.mcu.get_touch_version() >= 2 else MINIMUM_TOUCH_MODEL_VERSION
+            )
+            validate_and_remove_incompatible_models(
+                self.config,
+                mcu_version,
+                minimum_touch_version=min_touch_version,
+            )
         else:
             self.config.log_runtime_warning(
                 "[cartographer] MCU not connected. "

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import logging
 from enum import IntEnum
-from typing import TYPE_CHECKING, NamedTuple, final
+from typing import TYPE_CHECKING, NamedTuple, TypedDict, final
 
 if TYPE_CHECKING:
-    from mcu import CommandWrapper
+    from mcu import CommandQueryWrapper, CommandWrapper
 
     from cartographer.interfaces.mcu_platform import McuPlatform
 
@@ -30,27 +30,47 @@ class ThresholdCommand(NamedTuple):
     untrigger: int
 
 
+class TouchResult(TypedDict):
+    triggered: int
+    fault: int
+    fire_clock: int
+    onset_ofs16: int
+    noise: int
+    slope: int
+
+
 @final
 class CartographerCommands:
-    def __init__(self, platform: McuPlatform):
+    def __init__(self, platform: McuPlatform, *, home_queue: object | None = None):
         self._platform = platform
         self._command_queue = platform.alloc_command_queue()
+        self._home_queue = home_queue if home_queue is not None else self._command_queue
         self._stream_command: CommandWrapper | None = None
         self._set_threshold_command: CommandWrapper | None = None
         self._start_home_command: CommandWrapper | None = None
         self._stop_home_command: CommandWrapper | None = None
+        self._query_touch_result_command: CommandQueryWrapper[TouchResult] | None = None
 
-    def initialize(self) -> None:
+    def initialize(self, *, supports_touch_result: bool = False) -> None:
         cq = self._command_queue
+        home_cq = self._home_queue
         self._stream_command = self._platform.lookup_command("cartographer_stream en=%u", cq=cq)
         self._set_threshold_command = self._platform.lookup_command(
-            "cartographer_set_threshold trigger=%u untrigger=%u", cq=cq
+            "cartographer_set_threshold trigger=%u untrigger=%u", cq=home_cq
         )
         self._start_home_command = self._platform.lookup_command(
             "cartographer_home trsync_oid=%c trigger_reason=%c trigger_invert=%c threshold=%u trigger_method=%u",
-            cq=cq,
+            cq=home_cq,
         )
-        self._stop_home_command = self._platform.lookup_command("cartographer_stop_home", cq=cq)
+        self._stop_home_command = self._platform.lookup_command("cartographer_stop_home", cq=home_cq)
+        if supports_touch_result:
+            self._query_touch_result_command = self._platform.lookup_query_command(
+                "cartographer_query_touch_result",
+                "cartographer_touch_result triggered=%c fault=%c fire_clock=%u onset_ofs16=%hu noise=%u slope=%i",
+                cq=home_cq,
+            )
+        else:
+            self._query_touch_result_command = None
 
     def _ensure_initialized(self, command: CommandWrapper | None, name: str) -> CommandWrapper:
         if command is None:
@@ -77,3 +97,8 @@ class CartographerCommands:
         cmd = self._ensure_initialized(self._stop_home_command, "stop home command")
         logger.debug("Sending stop home command")
         cmd.send()
+
+    def query_touch_result(self) -> TouchResult | None:
+        if self._query_touch_result_command is None:
+            return None
+        return self._query_touch_result_command.send()

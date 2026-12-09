@@ -6,6 +6,7 @@ import pytest
 from typing_extensions import final
 
 from cartographer.interfaces.errors import ProbeTriggerError
+from cartographer.interfaces.printer import TouchSampleInfo
 from cartographer.macros.fields import parse
 from cartographer.macros.touch.calibrate import (
     ScreeningResult,
@@ -435,6 +436,7 @@ class TestTouchCalibrateParams:
         config = MockConfiguration()
         probe = mocker.Mock()
         mcu = mocker.Mock()
+        mcu.get_last_touch_info.return_value = None
         toolhead = mocker.Mock()
         task_executor = mocker.Mock()
         macro = TouchCalibrateMacro(probe, mcu, toolhead, config, task_executor)
@@ -460,6 +462,7 @@ class TestTouchCalibrateParams:
         config = MockConfiguration()
         probe = mocker.Mock()
         mcu = mocker.Mock()
+        mcu.get_last_touch_info.return_value = None
         toolhead = mocker.Mock()
         task_executor = mocker.Mock()
         macro = TouchCalibrateMacro(probe, mcu, toolhead, config, task_executor)
@@ -538,6 +541,9 @@ class TestTouchCalibrateParams:
         config = MockConfiguration()
         probe = mocker.Mock()
         mcu = mocker.Mock()
+        mcu.get_last_touch_info.return_value = TouchSampleInfo(
+            triggered=True, fault=False, onset_ofs16=64, noise=400, slope=3200
+        )
         toolhead = mocker.Mock()
         task_executor = mocker.Mock()
         macro = TouchCalibrateMacro(probe, mcu, toolhead, config, task_executor)
@@ -560,6 +566,7 @@ class TestTouchCalibrateParams:
         config = MockConfiguration()  # default: samples=5, max_noisy_samples=2
         probe = mocker.Mock()
         mcu = mocker.Mock()
+        mcu.get_last_touch_info.return_value = None
         toolhead = mocker.Mock()
         task_executor = mocker.Mock()
         macro = TouchCalibrateMacro(probe, mcu, toolhead, config, task_executor)
@@ -578,3 +585,18 @@ class TestTouchCalibrateParams:
         # max_verify, verify_samples, screening_samples
         args = call_args.args
         assert args[7] == 6  # screening_samples at position index 7
+
+    def test_sensor_fault_aborts_screener_and_verifier(self, mocker: MockerFixture) -> None:
+        """A sensor-fault RuntimeError must abort calibration immediately instead of looping."""
+        probe = mocker.Mock()
+        probe.collect_samples.side_effect = RuntimeError("Touch sensor fault during probe")
+        probe.perform_touch_probe.side_effect = RuntimeError("Touch sensor fault during probe")
+        params = MockParams()
+
+        screener = ThresholdScreener(probe, required_samples=3)
+        with pytest.raises(RuntimeError, match="Touch sensor fault"):
+            _ = screener.screen(500, 5, gcmd=params)
+
+        verifier = ThresholdVerifier(probe)
+        with pytest.raises(RuntimeError, match="Touch sensor fault"):
+            _ = verifier.verify(500, 0.02, 5, gcmd=params)

@@ -466,11 +466,13 @@ class TouchCalibrateMacro(Macro):
         sample_range: float,
     ) -> None:
         """Save the calibration result and log success."""
-        logger.info(
-            "Calibration complete: threshold=%d, speed=%g",
-            threshold,
-            speed,
+        info = self._mcu.get_last_touch_info()
+        telemetry = (
+            f" (last tap SNR={info.snr:.1f}, slope={info.slope}, noise={info.noise})"
+            if info is not None and info.triggered and info.noise > 0
+            else ""
         )
+        logger.info("Calibration complete: threshold=%d, speed=%g%s", threshold, speed, telemetry)
         model = TouchModelConfiguration(
             name=name,
             threshold=threshold,

@@ -108,6 +108,9 @@ class KlipperLikeMcuPlatform(ABC):
     @abstractmethod
     def is_disconnected(self) -> bool: ...
 
+    def is_fileoutput(self) -> bool:
+        return self._host_mcu.is_fileoutput()
+
     # ------------------------------------------------------------------
     # Version info
     # ------------------------------------------------------------------

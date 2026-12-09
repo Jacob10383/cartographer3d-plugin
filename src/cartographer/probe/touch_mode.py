@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 TOUCH_ACCEL = 100
 MAX_TOUCH_TEMPERATURE_EPSILON = 2
-_TOUCH_FLOOR_TOLERANCE = 0.001
+_TOUCH_DECEL_MARGIN_MM = 0.02
 
 
 @dataclass(frozen=True)
@@ -291,16 +291,33 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         finally:
             self._toolhead.set_max_accel(max_accel, gcmd=gcmd)
 
+        info = self._mcu.get_last_touch_info()
+        if info is not None and info.triggered:
+            logger.debug(
+                "Touch telemetry: slope=%d noise=%d snr=%.1f onset_ofs16=%d",
+                info.slope,
+                info.noise,
+                info.snr,
+                info.onset_ofs16,
+            )
+
         pos = self._toolhead.get_position()
         self._toolhead.move(
             z=max(pos.z + self._config.retract_distance, self._config.retract_distance),
             speed=self._config.lift_speed,
         )
 
+        # Reject triggers inside the planned end-of-travel deceleration ramp
+        # where any slope-break detector can fire on Z slowing to a stop.
         z_min, _ = self._toolhead.get_axis_limits("z")
-        if trigger_pos <= z_min + _TOUCH_FLOOR_TOLERANCE:
+        decel_dist = (model.speed * model.speed) / (2.0 * TOUCH_ACCEL)
+        floor_guard = z_min + decel_dist + _TOUCH_DECEL_MARGIN_MM
+        if trigger_pos <= floor_guard:
             self._toolhead.wait_moves()
-            msg = f"Probe triggered at or near the Z movement floor (z={trigger_pos:.6f}, floor={z_min:.6f})"
+            msg = (
+                f"Probe triggered at or near the Z movement floor "
+                f"(z={trigger_pos:.6f}, floor={z_min:.6f}, guard={floor_guard:.6f})"
+            )
             raise RuntimeError(msg)
 
         return trigger_pos - model.z_offset

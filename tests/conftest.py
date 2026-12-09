@@ -86,6 +86,9 @@ def session(mocker: MockerFixture) -> Session[Sample]:
 def mcu(mocker: MockerFixture, session: Session[Sample]) -> Mcu:
     mock = mocker.MagicMock(spec=Mcu, autospec=True, instance=True)
     mock.start_session = mocker.Mock(return_value=session)
+    mock.get_touch_version = mocker.Mock(return_value=1)
+    mock.get_last_touch_info = mocker.Mock(return_value=None)
+    mock.get_last_sample = mocker.Mock(return_value=None)
     return mock
 
 

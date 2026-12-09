@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import asdict
 from typing import TYPE_CHECKING, TypedDict, final
 
@@ -8,7 +9,7 @@ from mcu import MCU_trsync
 from typing_extensions import override
 
 from cartographer.interfaces.errors import McuDisconnectedError, PrinterShutdownError
-from cartographer.interfaces.printer import CoilCalibrationReference, Mcu, Sample
+from cartographer.interfaces.printer import CoilCalibrationReference, Mcu, Sample, TouchSampleInfo
 from cartographer.mcu.async_processor import AsyncProcessor
 from cartographer.mcu.commands import (
     CartographerCommands,
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 
     from cartographer.interfaces.mcu_platform import McuPlatform, TriggerDispatch
     from cartographer.interfaces.multiprocessing import Scheduler
+    from cartographer.mcu.commands import TouchResult
     from cartographer.stream import Session
 
 logger = logging.getLogger(__name__)
@@ -81,6 +83,9 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
     ) -> None:
         self._platform: McuPlatform = platform
         self._sensor_ready: bool = False
+        self._homing_method: TriggerMethod | None = None
+        self._homing_start_time: float = 0.0
+        self._last_touch_info: TouchSampleInfo | None = None
         self._reconnect_callbacks: list[Callable[[], None]] = []
         reactor: Reactor = platform.get_reactor()
         self._stream: CartographerStream[Sample] = CartographerStream[Sample](self, reactor)
@@ -116,8 +121,8 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
             self._constants = CartographerConstants(self._platform)
         self._constants.initialize()
         if self._commands is None:
-            self._commands = CartographerCommands(self._platform)
-        self._commands.initialize()
+            self._commands = CartographerCommands(self._platform, home_queue=self.dispatch.get_command_queue())
+        self._commands.initialize(supports_touch_result=self._constants.touch_version >= 2)
         self._platform.register_data_response(self._handle_data, self._DATA_MSG_FORMAT, self._DATA_MSG_NAME)
         self._sensor_ready = False
         logger.info("Initialized %s MCU", self.get_mcu_version() or "unknown")
@@ -130,10 +135,22 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
         return self._platform.get_mcu_version()
 
     @override
+    def get_touch_version(self) -> int:
+        if self._constants is not None:
+            return self._constants.touch_version
+        return 1
+
+    @override
+    def get_last_touch_info(self) -> TouchSampleInfo | None:
+        return self._last_touch_info
+
+    @override
     def start_homing_scan(self, print_time: float, frequency: float) -> ReactorCompletion:
         self._ensure_sensor_ready()
 
         self._set_threshold(frequency)
+        self._homing_method = TriggerMethod.SCAN
+        self._homing_start_time = print_time
         completion = self.dispatch.start(print_time)
 
         self.commands.send_home(
@@ -151,6 +168,9 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
     def start_homing_touch(self, print_time: float, threshold: int) -> ReactorCompletion:
         self._ensure_sensor_ready()
 
+        self._homing_method = TriggerMethod.TOUCH
+        self._homing_start_time = print_time
+        self._last_touch_info = None
         completion = self.dispatch.start(print_time)
 
         self.commands.send_home(
@@ -166,17 +186,77 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
 
     @override
     def stop_homing(self, home_end_time: float) -> float:
+        homing_method = self._homing_method
+        start_time = self._homing_start_time
+        self._homing_method = None
+
         self.dispatch.wait_end(home_end_time)
         self.commands.send_stop_home()
         result = self.dispatch.stop()
         if result == MCU_trsync.REASON_COMMS_TIMEOUT:
             msg = "Communication timeout during homing"
             raise RuntimeError(msg)
+
+        if homing_method != TriggerMethod.TOUCH:
+            return home_end_time if result == MCU_trsync.REASON_ENDSTOP_HIT else 0.0
+
+        touch_result = self._query_touch_result()
+        if touch_result is not None:
+            self._last_touch_info = TouchSampleInfo(
+                triggered=bool(touch_result["triggered"]),
+                fault=bool(touch_result["fault"]),
+                onset_ofs16=touch_result["onset_ofs16"],
+                noise=touch_result["noise"],
+                slope=touch_result["slope"],
+            )
+
         if result != MCU_trsync.REASON_ENDSTOP_HIT:
+            if touch_result is not None and touch_result["fault"]:
+                msg = "Touch sensor fault during probe (LDC1612 error or lost conversions)"
+                raise RuntimeError(msg)
             return 0.0
 
-        # TODO: Use a query state command for actual end time
-        return home_end_time
+        if touch_result is None or not touch_result["triggered"]:
+            return home_end_time
+
+        return self._compute_onset_time(
+            touch_result=touch_result,
+            start_time=start_time,
+            home_end_time=home_end_time,
+        )
+
+    def _query_touch_result(self) -> TouchResult | None:
+        if self._platform.is_fileoutput():
+            return None
+        return self.commands.query_touch_result()
+
+    def _compute_onset_time(
+        self,
+        *,
+        touch_result: TouchResult,
+        start_time: float,
+        home_end_time: float,
+    ) -> float:
+        fire_clock64 = self._platform.clock32_to_clock64(touch_result["fire_clock"])
+        fire_time = self._platform.clock_to_print_time(fire_clock64)
+        if not math.isfinite(fire_time) or fire_time <= start_time or fire_time > home_end_time + 0.05:
+            logger.warning(
+                "Touch fire_time %.6f outside move window [%.6f, %.6f]; using halt time",
+                fire_time,
+                start_time,
+                home_end_time,
+            )
+            return home_end_time
+
+        backdate_s = 0.0
+        conv_ticks = self.constants.touch_conv_ticks
+        if conv_ticks is not None and conv_ticks > 0 and self.constants.clock_frequency > 0:
+            # Each LDC1612 conversion integrates over [t - T, t] (centroid at t - 0.5T),
+            # so `center` (midpoint of samples k and k-1) sits 1.0T (+16/16) before fire_clock.
+            conv_period_s = conv_ticks / self.constants.clock_frequency
+            backdate_s = ((touch_result["onset_ofs16"] + 16) / 16.0) * conv_period_s
+
+        return min(home_end_time, max(start_time, fire_time - backdate_s))
 
     @override
     def start_session(self, start_condition: Callable[[Sample], bool] | None = None) -> Session[Sample]:
