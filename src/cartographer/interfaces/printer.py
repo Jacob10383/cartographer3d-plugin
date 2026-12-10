@@ -199,7 +199,7 @@ class Toolhead(Protocol):
         """Returns currently applied gcode offset for the z axis."""
         ...
 
-    def z_probing_move(self, endstop: Endstop, *, speed: float, gcmd: MacroParams) -> float:
+    def z_probing_move(self, endstop: Endstop, *, speed: float, gcmd: MacroParams, min_z: float | None = None) -> float:
         """Starts probing move towards the given endstop."""
         ...
 

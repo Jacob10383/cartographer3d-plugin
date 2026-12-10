@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import pytest
@@ -271,3 +272,65 @@ def test_decel_ramp_trigger_rejected_above_raw_floor(
 
     with pytest.raises(RuntimeError, match="movement floor"):
         _ = probe.touch.perform_probe(gcmd=params)
+
+
+def test_scan_relative_z_bound_passed_as_min_z(
+    mocker: MockerFixture, mcu: Mcu, toolhead: Toolhead, config: Configuration, params: MacroParams
+) -> None:
+    """In-range fresh scan sample tightens probing target Z to max(z_min, cur_z - (scan_dist + 2.0))."""
+    from cartographer.interfaces.printer import Sample
+    from cartographer.probe.touch_mode import TouchMode, TouchModeConfiguration
+
+    toolhead.get_axis_limits = mocker.Mock(return_value=(-10.0, 100.0))
+    toolhead.get_position = mocker.Mock(return_value=Position(0, 0, 2.0))
+    toolhead.z_probing_move = mocker.Mock(return_value=0.0)
+    mcu.get_last_sample = mocker.Mock(
+        return_value=Sample(frequency=1000.0, time=100.0, position=None, temperature=40.0, raw_count=1000)
+    )
+
+    touch_mode = TouchMode(
+        mcu,
+        toolhead,
+        TouchModeConfiguration.from_config(config),
+        scan_distance_fn=lambda _sample: 2.0,
+    )
+    touch_mode.load_model("test_touch")
+
+    assert touch_mode.perform_probe(gcmd=params) == 0.0
+    # cur_z (2.0) - (scan_dist (2.0) + 2.0) = -2.0 > z_min (-10.0)
+    assert all(
+        math.isclose(call.kwargs["min_z"], -2.0, abs_tol=1e-9) for call in toolhead.z_probing_move.call_args_list
+    )
+
+
+def test_scan_bound_exception_falls_back_to_z_min_and_restores_accel(
+    mocker: MockerFixture, mcu: Mcu, toolhead: Toolhead, config: Configuration, params: MacroParams
+) -> None:
+    """Exceptions in scan_distance_fn must fall back to z_min rather than breaking touch probing."""
+    from cartographer.interfaces.printer import Sample
+    from cartographer.probe.touch_mode import TouchMode, TouchModeConfiguration
+
+    toolhead.get_axis_limits = mocker.Mock(return_value=(-10.0, 100.0))
+    toolhead.get_position = mocker.Mock(return_value=Position(0, 0, 2.0))
+    toolhead.get_max_accel = mocker.Mock(return_value=3000.0)
+    toolhead.set_max_accel = mocker.Mock()
+    toolhead.z_probing_move = mocker.Mock(return_value=0.0)
+    mcu.get_last_sample = mocker.Mock(
+        return_value=Sample(frequency=0.0, time=100.0, position=None, temperature=40.0, raw_count=0)
+    )
+
+    def _boom(_sample: Sample) -> float | None:
+        msg = "division by zero"
+        raise ZeroDivisionError(msg)
+
+    touch_mode = TouchMode(
+        mcu,
+        toolhead,
+        TouchModeConfiguration.from_config(config),
+        scan_distance_fn=_boom,
+    )
+    touch_mode.load_model("test_touch")
+
+    assert touch_mode.perform_probe(gcmd=params) == 0.0
+    assert all("min_z" not in call.kwargs for call in toolhead.z_probing_move.call_args_list)
+    assert toolhead.set_max_accel.call_args_list[-1].args == (3000.0,)

@@ -44,7 +44,9 @@ class BacklashCompensatingToolhead(Toolhead):
         return self.toolhead.get_gcode_z_offset()
 
     @override
-    def z_probing_move(self, endstop: Endstop, *, speed: float, gcmd: MacroParams) -> float:
+    def z_probing_move(self, endstop: Endstop, *, speed: float, gcmd: MacroParams, min_z: float | None = None) -> float:
+        if min_z is not None:
+            return self.toolhead.z_probing_move(endstop, speed=speed, gcmd=gcmd, min_z=min_z)
         return self.toolhead.z_probing_move(endstop, speed=speed, gcmd=gcmd)
 
     @override

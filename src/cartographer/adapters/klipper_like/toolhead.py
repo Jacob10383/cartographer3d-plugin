@@ -107,7 +107,7 @@ class KlipperLikeToolhead(Toolhead, ABC):
 
     @override
     @reraise_from_klipper
-    def z_probing_move(self, endstop: Endstop, *, speed: float, gcmd: MacroParams) -> float:
+    def z_probing_move(self, endstop: Endstop, *, speed: float, gcmd: MacroParams, min_z: float | None = None) -> float:
         probing_move = self.printer.lookup_object("homing").probing_move
         requires_gcmd = "gcmd" in inspect.signature(probing_move).parameters
         raw_gcmd = cast("GCodeCommand", gcmd)
@@ -115,9 +115,10 @@ class KlipperLikeToolhead(Toolhead, ABC):
         klipper_endstop = KlipperEndstop(self.mcu, endstop)
         self.wait_moves()
         z_min, _ = self.get_axis_limits("z")
+        target_z = max(z_min, min_z) if min_z is not None else z_min
 
         pos = self.toolhead.get_position()[:]
-        pos[2] = z_min
+        pos[2] = target_z
 
         if requires_gcmd:
             epos = probing_move(klipper_endstop, pos, speed, gcmd=raw_gcmd)

@@ -52,7 +52,7 @@ from cartographer.task_executor import MultiprocessingExecutor
 from cartographer.toolhead import BacklashCompensatingToolhead
 
 if TYPE_CHECKING:
-    from cartographer.interfaces.printer import Macro, Toolhead
+    from cartographer.interfaces.printer import Macro, Sample, Toolhead
     from cartographer.runtime.adapters import Adapters
 
 logger = logging.getLogger(__name__)
@@ -77,7 +77,12 @@ class PrinterCartographer:
 
         # Initialize probe modes
         self.scan_mode = self._create_scan_mode(toolhead, adapters)
-        self.touch_mode = TouchMode(self.mcu, toolhead, TouchModeConfiguration.from_config(self.config))
+        self.touch_mode = TouchMode(
+            self.mcu,
+            toolhead,
+            TouchModeConfiguration.from_config(self.config),
+            scan_distance_fn=self._estimate_scan_distance,
+        )
 
         # Create probe
         probe = Probe(self.scan_mode, self.touch_mode)
@@ -136,6 +141,9 @@ class PrinterCartographer:
         if self.config.general.z_backlash > 0:
             return BacklashCompensatingToolhead(toolhead, self.config.general.z_backlash)
         return toolhead
+
+    def _estimate_scan_distance(self, sample: Sample) -> float | None:
+        return self.scan_mode.calculate_sample_distance(sample) if self.scan_mode.has_model() else None
 
     def _create_scan_mode(self, toolhead: Toolhead, adapters: Adapters) -> ScanMode:
         """Initialize scan mode with optional model loading."""

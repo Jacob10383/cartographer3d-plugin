@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import heapq
 import logging
+import math
 from dataclasses import dataclass
 from itertools import combinations
 from typing import TYPE_CHECKING
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
         Configuration,
         TouchModelConfiguration,
     )
-    from cartographer.interfaces.printer import MacroParams
+    from cartographer.interfaces.printer import MacroParams, Sample
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 TOUCH_ACCEL = 100
 MAX_TOUCH_TEMPERATURE_EPSILON = 2
 _TOUCH_DECEL_MARGIN_MM = 0.02
+_TOUCH_TRAVEL_OVERFLOW_MM = 2.0
 
 
 @dataclass(frozen=True)
@@ -215,12 +217,15 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         mcu: Mcu,
         toolhead: Toolhead,
         config: TouchModeConfiguration,
+        *,
+        scan_distance_fn: Callable[[Sample], float | None] | None = None,
     ) -> None:
         super().__init__(config.models)
         self._last_homing_time: float = 0.0
         self._toolhead: Toolhead = toolhead
         self._mcu: Mcu = mcu
         self._config: TouchModeConfiguration = config
+        self._scan_distance_fn: Callable[[Sample], float | None] | None = scan_distance_fn
 
         self.boundaries: TouchBoundaries = TouchBoundaries.from_config(config)
         self.last_z_result: float | None = None
@@ -279,15 +284,31 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
 
         max_accel = self._toolhead.get_max_accel()
         self._toolhead.set_max_accel(TOUCH_ACCEL, gcmd=gcmd)
-
-        # Wait for a single new sample
-        # This seems to help avoid triggering prior to move
-        time = self._toolhead.get_last_move_time()
-        with self._mcu.start_session(lambda sample: sample.time >= time):
-            pass
+        z_min = 0.0
+        target_z = 0.0
 
         try:
-            trigger_pos = self._toolhead.z_probing_move(self, speed=model.speed, gcmd=gcmd)
+            # Wait for a single new sample
+            # This seems to help avoid triggering prior to move
+            time = self._toolhead.get_last_move_time()
+            with self._mcu.start_session(lambda sample: sample.time >= time):
+                pass
+
+            z_min, _ = self._toolhead.get_axis_limits("z")
+            target_z = self._compute_probe_target_z(z_min=z_min, min_sample_time=time)
+
+            if target_z > z_min:
+                trigger_pos = self._toolhead.z_probing_move(self, speed=model.speed, gcmd=gcmd, min_z=target_z)
+            else:
+                trigger_pos = self._toolhead.z_probing_move(self, speed=model.speed, gcmd=gcmd)
+        except RuntimeError as e:
+            if target_z > z_min and "No trigger" in str(e):
+                msg = (
+                    f"{e} (stopped at scan-estimated Z travel limit {target_z:.3f}mm; "
+                    "recalibrate scan model if bed or nozzle height changed)"
+                )
+                raise RuntimeError(msg) from e
+            raise
         finally:
             self._toolhead.set_max_accel(max_accel, gcmd=gcmd)
 
@@ -309,18 +330,34 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
 
         # Reject triggers inside the planned end-of-travel deceleration ramp
         # where any slope-break detector can fire on Z slowing to a stop.
-        z_min, _ = self._toolhead.get_axis_limits("z")
         decel_dist = (model.speed * model.speed) / (2.0 * TOUCH_ACCEL)
-        floor_guard = z_min + decel_dist + _TOUCH_DECEL_MARGIN_MM
+        floor_guard = target_z + decel_dist + _TOUCH_DECEL_MARGIN_MM
         if trigger_pos <= floor_guard:
             self._toolhead.wait_moves()
+            limit_desc = "scan-estimated Z travel limit" if target_z > z_min else "Z movement floor"
             msg = (
-                f"Probe triggered at or near the Z movement floor "
-                f"(z={trigger_pos:.6f}, floor={z_min:.6f}, guard={floor_guard:.6f})"
+                f"Probe triggered at or near the {limit_desc} "
+                f"(z={trigger_pos:.6f}, limit={target_z:.6f}, guard={floor_guard:.6f})"
             )
             raise RuntimeError(msg)
 
         return trigger_pos - model.z_offset
+
+    def _compute_probe_target_z(self, *, z_min: float, min_sample_time: float) -> float:
+        if self._scan_distance_fn is None:
+            return z_min
+        sample = self._mcu.get_last_sample()
+        if sample is None or sample.time < min_sample_time:
+            return z_min
+        try:
+            scan_dist = self._scan_distance_fn(sample)
+        except Exception:
+            logger.debug("Scan distance estimate failed; falling back to Z axis minimum", exc_info=True)
+            return z_min
+        if scan_dist is None or not math.isfinite(scan_dist) or scan_dist < 0.0:
+            return z_min
+        cur_z = self._toolhead.get_position().z
+        return max(z_min, cur_z - (scan_dist + _TOUCH_TRAVEL_OVERFLOW_MM))
 
     @override
     def home_start(self, print_time: float) -> object:
